@@ -10,7 +10,8 @@ import pytest
 from face_detection.models.anchors import generate_priors
 from face_detection.processing.annotations import parse_label_file
 from face_detection.config import load_config
-from face_detection.metrics.ap import average_precision
+from face_detection.metrics.evaluate import SETTINGS, average_precision
+from face_detection.metrics.evaluate import match as match_detections
 from face_detection.models.targets import (
     decode,
     decode_landm,
@@ -163,39 +164,45 @@ def test_val_transform():
 
 
 def test_parse_label_file(tmp_path):
-    """The label parser reads boxes and landmarks, drops zero-size boxes, and keeps images with no faces."""
-    f = tmp_path / "label.txt"
+    """The label parser reads boxes, landmarks and levels, drops zero-size boxes, and keeps images with no faces."""
+    f = tmp_path / "labels.txt"
     f.write_text(
-        "# a/1.jpg\n"
+        "# 1.jpg\n"
         "10 20 30 40 15 25 0.0 30 25 0.0 22 35 0.0 16 45 0.0 30 45 0.0 0.9\n"
         "50 60 10 12 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1\n"
         "1 1 0 5\n"  # degenerate, dropped
-        "# a/2.jpg\n"
-        "# b/3.jpg\n"
-        "5 5 20 20\n"
+        "# 2.jpg\n"
+        "# 3.jpg\n"
+        "5 5 20 20 2\n"  # val/test line with a level
     )
     s = parse_label_file(f)
-    assert [x.path for x in s] == ["a/1.jpg", "a/2.jpg", "b/3.jpg"]
+    assert [x.path for x in s] == ["1.jpg", "2.jpg", "3.jpg"]
     np.testing.assert_allclose(s[0].boxes, [[10, 20, 40, 60], [50, 60, 60, 72]])
     assert s[0].has_landmarks.tolist() == [True, False]
     np.testing.assert_allclose(s[0].landmarks[0], [15, 25, 30, 25, 22, 35, 16, 45, 30, 45])
     assert len(s[1].boxes) == 0 and s[2].has_landmarks.tolist() == [False]
+    assert s[0].levels.tolist() == [-1, -1] and s[2].levels.tolist() == [2]
 
 
 def test_average_precision():
-    """AP is 1.0 for perfect detections, drops for false positives and duplicates, and ignores tiny faces."""
-    gt = {"a": np.array([[0, 0, 10, 10], [20, 20, 30, 30]], np.float32), "b": np.zeros((0, 4), np.float32)}
-    perfect = {"a": np.array([[0, 0, 10, 10, 0.9], [20, 20, 30, 30, 0.8]], np.float32)}
-    assert average_precision(perfect, gt)["ap"] == pytest.approx(1.0)
-    with_fp = {"a": perfect["a"], "b": np.array([[0, 0, 5, 5, 0.95]], np.float32)}
-    r = average_precision(with_fp, gt)
-    assert 0.5 < r["ap"] < 1.0
-    dup = {"a": np.array([[0, 0, 10, 10, 0.9], [0, 0, 10, 10, 0.85], [20, 20, 30, 30, 0.8]], np.float32)}
-    assert average_precision(dup, gt)["ap"] < 1.0  # duplicate is a FP
-    # tiny GT ignored -> detection on it is neither TP nor FP
-    gt2 = {"a": np.array([[0, 0, 10, 10], [50, 50, 52, 52]], np.float32)}
-    d2 = {"a": np.array([[50, 50, 52, 52, 0.99], [0, 0, 10, 10, 0.5]], np.float32)}
-    assert average_precision(d2, gt2, min_gt_px=4)["ap"] == pytest.approx(1.0)
+    """AP is 1.0 for perfect detections, drops for false positives and duplicates, and skips ignored faces."""
+
+    def ap(preds, labels, max_level=SETTINGS["hard"]):
+        return average_precision(*match_detections(preds, labels, max_level)[1:])
+
+    lv0 = np.array([0, 0])
+    labels = {"a": (np.array([[0, 0, 10, 10], [20, 20, 30, 30]], float), lv0), "b": (np.zeros((0, 4)), lv0[:0])}
+    perfect = {"a": np.array([[0, 0, 10, 10, 0.9], [20, 20, 30, 30, 0.8]])}
+    assert ap(perfect, labels) == pytest.approx(1.0)
+    with_fp = {"a": perfect["a"], "b": np.array([[0, 0, 5, 5, 0.95]])}
+    assert 0.5 < ap(with_fp, labels) < 1.0
+    dup = {"a": np.array([[0, 0, 10, 10, 0.9], [0, 0, 10, 10, 0.85], [20, 20, 30, 30, 0.8]])}
+    assert ap(dup, labels) < 1.0  # duplicate is a FP
+    # A level-2 face is ignored in Easy: the detection on it is neither TP nor FP.
+    labels2 = {"a": (np.array([[0, 0, 10, 10], [50, 50, 60, 60]], float), np.array([0, 2]))}
+    d2 = {"a": np.array([[50, 50, 60, 60, 0.99], [0, 0, 10, 10, 0.5]])}
+    assert ap(d2, labels2, SETTINGS["easy"]) == pytest.approx(1.0)
+    assert ap({"a": d2["a"][1:]}, labels2) < 1.0  # in Hard the same face counts and is missed
 
 
 def test_nms():

@@ -26,9 +26,21 @@ There is no type checker.
 Useful facts that are easy to forget:
 - WIDER FACE val was split locally into `val/` (2,903 images) and `test/` (323 images)
   under `face_detection/data/widerface/`. The official test labels are not public, so
-  our `test/` is the held-out set. Details are in `test/split_manifest.json`.
-- Evaluation: `face_detection/evaluate.py --split val|test`. Results live
-  in `face_detection/results/<split>/<model>/metrics.json`.
+  our `test/` is the held-out set (made by `face_detection/tools/split_val_test.py`).
+- Dataset layout is flat: `<split>/images/*.jpg` + `<split>/labels.txt` (made by
+  `face_detection/tools/reorganize_widerface.py`). Train lines carry landmarks; val/test
+  lines are `x y w h level`, level 0 Easy, 1 Medium, 2 Hard, 3 ignored. A setting grades
+  faces with level <= its number. No `.mat` files.
+- Evaluation (COCO-style AP50/AP75/mAP, no official WIDER AP):
+  `face_detection/eval.py --data data/<dataset> --version <version> --name <model>`, always
+  on the dataset's `test/` split. Results live in
+  `face_detection/results/<version>/<dataset>/<model>/metrics.json`. `baseline_v0` holds
+  pretrained checkpoints; `v1`, `v2`, ... hold retrained models. Test sets are never merged.
+- Comparison plots: `face_detection/tools/plot_pr.py` with two of `--version`,
+  `--dataset`, `--model` -> `results/plots/`, with differences in percentage points.
+- Training datasets are listed only in `data.train_sets` / `data.val_sets` (one or more
+  `{root, labels}` entries, joined in memory); validation AP is per set and `best.pt`
+  uses the mean. The old `train_root`/`train_labels`/`val_root`/`val_labels` keys are gone.
 - Imports are package-qualified (`from face_detection.models.model import ...`).
   PYTHONPATH is the repo root (set by direnv in `.envrc`). Do not add `sys.path` hacks.
 

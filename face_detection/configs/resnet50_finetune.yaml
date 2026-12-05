@@ -12,10 +12,10 @@ init:
   require: [body, fpn, ssh, heads]
 
 data:
-  train_root: data/custom/train/images
-  train_labels: data/custom/train/label.txt
-  val_root: data/custom/val/images
-  val_labels: data/custom/val/label.txt
+  train_sets:
+    - {root: data/widerface/train/images, labels: data/widerface/train/labels.txt}
+  val_sets:
+    - {root: data/widerface/val/images, labels: data/widerface/val/labels.txt}
   image_size: 840
   workers: 8
 

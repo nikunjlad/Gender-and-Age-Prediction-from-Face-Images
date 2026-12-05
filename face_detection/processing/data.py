@@ -20,7 +20,7 @@ class FaceDetectionDataset(Dataset):
     """Face detection dataset built from a label file.
 
     Example:
-        ds = FaceDetectionDataset("data/widerface/train/label.txt",
+        ds = FaceDetectionDataset("data/widerface/train/labels.txt",
                                   "data/widerface/train/images", TrainTransform(...), assigner)
         image, target = ds[0]  # image: (3, 640, 640) uint8; target["conf"]: (16800,)
 

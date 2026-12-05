@@ -58,10 +58,10 @@ DEFAULTS: dict[str, Any] = {
         "trust_checkpoint": False,
     },
     "data": {
-        "train_root": None,  # training image folder
-        "train_labels": None,  # training label file
-        "val_root": None,  # validation image folder
-        "val_labels": None,  # validation label file
+        # Training datasets, used together without merging files: [{root: images/, labels: labels.txt}, ...]
+        "train_sets": [],
+        # Validation datasets, same format; AP is computed per set and best.pt uses their mean
+        "val_sets": [],
         "image_size": 640,  # training images are resized to image_size x image_size
         "workers": 4,  # DataLoader worker processes
         "crop_scales": [0.3, 0.45, 0.6, 0.8, 1.0],  # random crop sizes, as fractions of the short side
@@ -259,6 +259,11 @@ def validate(cfg: dict) -> None:
     # RetinaFace.check_strides() verifies the real feature-map sizes at the start of training.
     if cfg["data"]["image_size"] % 8 != 0:
         raise ValueError("data.image_size must be a multiple of 8")
+    d = cfg["data"]
+    for split in ("train", "val"):
+        for i, s in enumerate(d[f"{split}_sets"]):
+            if not isinstance(s, dict) or set(s) != {"root", "labels"}:
+                raise ValueError(f"data.{split}_sets[{i}] must have exactly the keys root and labels, got {s!r}")
     t = cfg["train"]
     if t["scheduler"] not in ("cosine", "multistep"):
         raise ValueError("train.scheduler must be cosine or multistep")

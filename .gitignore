@@ -26,3 +26,12 @@ runs/
 *.onnx
 *.plan
 detections/
+
+# MLflow local tracking store
+mlruns/
+mlartifacts/
+mlflow.db
+
+# Claude Code: personal settings and internal state (settings.json and hooks/ are shared)
+.claude/settings.local.json
+.claude/.cc-writes/

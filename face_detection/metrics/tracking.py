@@ -5,7 +5,7 @@ compared in its web UI. It is optional; set train.mlflow: true in the config to 
 """
 
 from __future__ import annotations
-
+import mlflow
 from pathlib import Path
 
 
@@ -55,8 +55,6 @@ class MlflowLogger:
         if not enabled:
             return
         try:
-            import mlflow
-
             self.ml = mlflow
             mlflow.set_experiment(cfg["name"])
             mlflow.start_run(run_name=run_dir.name)

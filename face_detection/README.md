@@ -29,7 +29,7 @@ Run the scripts from inside `face_detection/`; paths such as `configs/`, `data/`
 
 ```
 train.py        train or fine-tune
-evaluate.py     WIDER FACE benchmark -> results/<split>/<name>/
+eval.py         test-split benchmark -> results/<version>/<dataset>/<model>/
 infer.py        detect faces in an image or a folder
 config.py       defaults, YAML loading, dotted CLI overrides
 configs/        one YAML file per scenario
@@ -39,6 +39,18 @@ metrics/        quick AP, WIDER benchmark metrics, training metric tracking (CSV
 tools/          export_onnx, plot_pr, inspect_checkpoint, split_val_test (one-off)
 tests/          pytest suite
 data/  weights/  runs/  results/    datasets, checkpoints, training runs, evaluation outputs
+```
+
+Evaluation results are grouped by model version, then by test dataset:
+
+```
+results/
+  baseline_v0/              pretrained checkpoints, evaluated as they are
+    widerface/mobilenet025/   metrics.json, predictions/, vis/
+    mafa/mobilenet025/
+  v1/                       models from the first round of retraining
+    widerface/mobilenet025/
+  plots/                    PR-curve comparisons from tools/plot_pr.py
 ```
 
 ## Pretrained checkpoints
@@ -70,7 +82,18 @@ x y w h                                   <- boxes without landmarks are fine
 
 - **Landmark order:** left eye, right eye, nose, left mouth corner, right mouth corner, with left and right as seen in the image.
 - **Missing landmarks:** use `-1` for every value. Those faces then still train the box and class heads.
-- **Your own data:** convert it to this format, set `data.*` in the config, and point `val_labels` at a held-out split.
+- **Your own data:** convert it to this format and add it to `data.train_sets` / `data.val_sets` in the config.
+- **Datasets in the config:** list one or more under `data.train_sets` and `data.val_sets`, each with its image folder and label file. Several sets are joined in memory (files stay separate). Validation AP is computed per set and `best.pt` uses their mean:
+  ```yaml
+  data:
+    train_sets:
+      - {root: data/widerface/train/images, labels: data/widerface/train/labels.txt}
+      - {root: data/mafa/train/images,      labels: data/mafa/train/labels.txt}
+    val_sets:
+      - {root: data/widerface/val/images,   labels: data/widerface/val/labels.txt}
+      - {root: data/mafa/val/images,        labels: data/mafa/val/labels.txt}
+  ```
+- **Test split:** `eval.py` always evaluates `<dataset>/test/`, one dataset at a time. Test sets are never joined.
 - **WIDER FACE test split:** the official test labels are not public, so WIDER val was split locally into `val/` and `test/` with `tools/split_val_test.py`. `data/widerface/test/split_manifest.json` records how.
 
 ## Scenarios (configs/)
@@ -132,16 +155,22 @@ python train.py --config configs/resnet34_transfer.yaml
 python train.py --config configs/mobilenet025_finetune.yaml train.lr=5e-4 train.epochs=30
 python train.py --resume runs/<run>/last.pt
 
-# benchmark on WIDER FACE: official Easy/Medium/Hard AP, COCO-style AP, P/R/F1
-# writes results/<split>/<name>/metrics.json (incl. PR curves); predictions are cached
-python evaluate.py --checkpoint runs/<run>/best.pt --name my_model --split val
-# add --vis to also save every image with boxes to results/<split>/<name>/vis/ (Hard setting, IoU 0.5, --conf-op):
+# benchmark on a dataset's test split: Easy/Medium/Hard COCO-style AP50/AP75/mAP, P/R/F1
+# writes results/<version>/<dataset>/<name>/metrics.json (incl. PR curves); predictions are cached
+# pretrained biubug6 checkpoint (checkpoints without an embedded config need --config):
+python eval.py --checkpoint weights/mobilenet0.25_Final.pth --config configs/mobilenet025_finetune.yaml \
+    --data data/widerface --version baseline_v0 --name mobilenet025
+# a retrained model, on another dataset:
+python eval.py --checkpoint runs/<run>/best.pt --data data/mafa --version v1 --name mobilenet025
+# add --vis N to also draw N randomly sampled test images to .../vis/ (same seed -> same images for every
+# model; capped at the test-set size; --vis-seed picks another sample). Hard setting, IoU 0.5, --conf-op:
 #   green = matched prediction (TP), red = false positive (FP), blue = label of a missed face (FN)
-# biubug6 checkpoint as a baseline (checkpoints without an embedded config need --config):
-python evaluate.py --checkpoint weights/Resnet50_Final.pth --config configs/resnet50_finetune.yaml \
-    --name resnet50 --split test
-# compare models: PR curves -> results/<split>/pr_curves.png
-python tools/plot_pr.py test resnet50 mobilenet0.25
+
+# compare results: give two of --version/--dataset/--model, it compares across the third
+# PNG -> results/plots/; prints a table with differences in percentage points (pp)
+python tools/plot_pr.py --version baseline_v0 --dataset widerface    # models on one test set
+python tools/plot_pr.py --version baseline_v0 --model mobilenet025   # one model across test sets (all faces)
+python tools/plot_pr.py --dataset widerface --model mobilenet025     # versions: baseline_v0 vs v1, ...
 
 # run on images
 python infer.py --checkpoint runs/<run>/best.pt --source samples/ --out out/ --conf 0.6

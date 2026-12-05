@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import ConcatDataset, DataLoader
 
 from face_detection.models.anchors import generate_priors
 from face_detection.processing.annotations import parse_label_file
@@ -122,8 +122,14 @@ def main():
     priors = generate_priors((S, S), a["min_sizes"], a["steps"], a["clip"])  # same anchors for every training image
     assigner = TargetAssigner(priors, a["variance"], lc["pos_iou"], lc["min_gt_best_iou"])
     train_tf = TrainTransform(S, d["crop_scales"], d["min_face_px"], d["color_jitter"], d["hflip"], seed=t["seed"])
-    train_ds = FaceDetectionDataset(d["train_labels"], d["train_root"], train_tf, assigner)
-    print(f"train: {train_ds.describe()}  priors/image: {len(priors)}")
+    sets = d["train_sets"]
+    if not sets:
+        raise ValueError("data.train_sets is empty: list at least one {root, labels} dataset")
+    parts = [FaceDetectionDataset(s["labels"], s["root"], train_tf, assigner) for s in sets]
+    for s, p in zip(sets, parts):
+        print(f"train: {p.describe()}  ({s['labels']})")
+    train_ds = parts[0] if len(parts) == 1 else ConcatDataset(parts)  # joined in memory, files untouched
+    print(f"train total: {len(train_ds)} images  priors/image: {len(priors)}")
     loader_kw = dict(
         num_workers=d["workers"],
         pin_memory=device.type == "cuda",  # faster copies to the GPU
@@ -134,16 +140,25 @@ def main():
     if len(train_loader) == 0:
         raise ValueError(f"Fewer images ({len(train_ds)}) than batch_size ({t['batch_size']})")
 
-    val_loader, ap_samples = None, []
-    if d.get("val_labels"):
-        val_ds = FaceDetectionDataset(d["val_labels"], d["val_root"], ValTransform(S), assigner)
-        print(f"val:   {val_ds.describe()}")
+    # Validation: loss on all sets joined; AP per set, named after the dataset folder
+    # (data/widerface/val/labels.txt -> "widerface").
+    val_sets = d["val_sets"]  # may be empty: then best.pt is chosen by training loss
+    val_loader, ap_sets = None, {}  # ap_sets: name -> (image root, samples)
+    if val_sets:
+        val_parts = [FaceDetectionDataset(s["labels"], s["root"], ValTransform(S), assigner) for s in val_sets]
+        for s, p in zip(val_sets, val_parts):
+            print(f"val:   {p.describe()}  ({s['labels']})")
+        val_ds = val_parts[0] if len(val_parts) == 1 else ConcatDataset(val_parts)
         val_loader = DataLoader(val_ds, batch_size=t["batch_size"], shuffle=False, **loader_kw)
         if t["ap_every"] > 0:
-            ap_samples = parse_label_file(d["val_labels"])
             rng = random.Random(t["seed"])
-            if t["ap_max_images"] and len(ap_samples) > t["ap_max_images"]:
-                ap_samples = rng.sample(ap_samples, t["ap_max_images"])  # fixed random subset for speed
+            for i, s in enumerate(val_sets):
+                name = Path(s["labels"]).parent.parent.name
+                name = name if name not in ap_sets else f"{name}{i}"  # keep names unique
+                samples = parse_label_file(s["labels"])
+                if t["ap_max_images"] and len(samples) > t["ap_max_images"]:
+                    samples = rng.sample(samples, t["ap_max_images"])  # fixed random subset per set, for speed
+                ap_sets[name] = (s["root"], samples)
 
     # ---------------------------------------------------------------- optimisation
     criterion = MultiBoxLoss(lc["neg_pos_ratio"], lc["loc_weight"], lc["landm_weight"], lc["min_negatives_per_image"])
@@ -190,6 +205,7 @@ def main():
         "val_landm",
         "ap50",
         "recall",
+        *[f"{m}_{n}" for n in ap_sets for m in ("ap50", "recall")],  # per-set columns, e.g. ap50_widerface
         "time_s",
     ]
     if not csv_path.exists():
@@ -251,19 +267,25 @@ def main():
             print(
                 f"[val] epoch {epoch} loss {v['loss']:.4f} (loc {v['loc']:.4f} cls {v['cls']:.4f} landm {v['landm']:.4f})"
             )
-        if ap_samples and ((epoch + 1) % t["ap_every"] == 0 or last):
-            r = evaluate_ap(eval_model, cfg, ap_samples, d["val_root"], max_size=t["ap_max_size"])
-            row.update(ap50=r["ap"], recall=r["recall"])
-            print(
-                f"[val] epoch {epoch} AP@{cfg['eval']['iou_thresh']}: {r['ap']:.4f} recall {r['recall']:.4f} "
-                f"on {len(ap_samples)} images"
-            )
+        if ap_sets and ((epoch + 1) % t["ap_every"] == 0 or last):
+            for name, (root, samples) in ap_sets.items():
+                r = evaluate_ap(eval_model, cfg, samples, root, max_size=t["ap_max_size"])
+                row.update({f"ap50_{name}": r["ap"], f"recall_{name}": r["recall"]})
+                print(
+                    f"[val] epoch {epoch} {name} AP@{cfg['eval']['iou_thresh']}: {r['ap']:.4f} "
+                    f"recall {r['recall']:.4f} on {len(samples)} images"
+                )
+            # The mean over sets picks best.pt, so each dataset counts equally whatever its size.
+            row["ap50"] = float(np.mean([row[f"ap50_{n}"] for n in ap_sets]))
+            row["recall"] = float(np.mean([row[f"recall_{n}"] for n in ap_sets]))
+            if len(ap_sets) > 1:
+                print(f"[val] epoch {epoch} mean AP: {row['ap50']:.4f} recall {row['recall']:.4f}")
         row["time_s"] = round(time.time() - t0, 1)
 
         # model selection: AP when available, else validation loss, else train loss
         if row.get("ap50") is not None:
             cand = ("ap50", row["ap50"])
-        elif row.get("val_loss") is not None and not ap_samples:
+        elif row.get("val_loss") is not None and not ap_sets:
             cand = ("neg_val_loss", -row["val_loss"])  # negated so higher is better
         elif val_loader is None:
             cand = ("neg_train_loss", -row["train_loss"])

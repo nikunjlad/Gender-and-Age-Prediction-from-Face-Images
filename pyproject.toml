@@ -13,6 +13,7 @@ dependencies = [
     "kiwisolver==1.5.1",
     "markupsafe==3.0.4",
     "matplotlib==3.10.9",
+    "mlflow==3.18.0",
     "mpmath==1.3.0",
     "networkx==3.7",
     "numpy==1.26.4",
