@@ -16,7 +16,7 @@ data:
     - {root: data/widerface/train/images, labels: data/widerface/train/labels.txt}
   val_sets:
     - {root: data/widerface/val/images, labels: data/widerface/val/labels.txt}
-  image_size: 840
+  image_size: 640
   workers: 8
 
 train:

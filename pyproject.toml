@@ -31,6 +31,7 @@ dependencies = [
     "nvidia-nvjitlink-cu12==12.4.127",
     "nvidia-nvtx-cu12==12.4.127",
     "opencv-python==4.11.0.86",
+    "openpyxl==3.1.5",
     "packaging==26.3",
     "pillow==13.0.0",
     "pluggy==1.7.0",

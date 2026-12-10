@@ -81,10 +81,15 @@ def _crop(image, boxes, landms, has_lm, img_dim, scales, min_face_px, rng):
 
 
 def _distort(image: np.ndarray, rng) -> np.ndarray:
-    """Randomly changes brightness, contrast, saturation and hue.
+    """Randomly changes brightness, contrast, saturation and hue (biubug6's ranges).
 
     Each change is applied with probability 0.5. Contrast is applied either before or
-    after the colour changes, also at random.
+    after the colour changes, also at random. Like biubug6, values are clipped to 0-255
+    and truncated to whole numbers after every step.
+
+    Each step maps every pixel value the same way, so it is done with a lookup table: the
+    result for each of the 256 possible values is computed once, then cv2.LUT swaps every
+    pixel in one pass. Example: brightness +20 makes a table where entry 100 holds 120.
 
     Args:
         image: uint8 BGR image of shape (H, W, 3).
@@ -93,28 +98,30 @@ def _distort(image: np.ndarray, rng) -> np.ndarray:
     Returns:
         The distorted uint8 BGR image.
     """
-    img = image.astype(np.float32)
+    values = np.arange(256, dtype=np.float32)  # every possible pixel value
 
-    def brightness(x):
-        return x + rng.uniform(-32, 32) if rng.random() < 0.5 else x  # shift all pixels
+    def table(new_values):  # clip and truncate, as biubug6's _convert does
+        return np.clip(np.floor(new_values), 0, 255).astype(np.uint8)
 
     def contrast(x):
-        return x * rng.uniform(0.5, 1.5) if rng.random() < 0.5 else x  # scale all pixels
+        return cv2.LUT(x, table(values * rng.uniform(0.5, 1.5))) if rng.random() < 0.5 else x
 
-    img = brightness(img)
+    img = image
+    if rng.random() < 0.5:
+        img = cv2.LUT(img, table(values + rng.uniform(-32, 32)))  # brightness
     contrast_first = rng.random() < 0.5
     if contrast_first:
         img = contrast(img)
-    hsv = cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_BGR2HSV).astype(np.float32)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     if rng.random() < 0.5:
-        hsv[..., 1] *= rng.uniform(0.5, 1.5)  # saturation
+        hsv[..., 1] = cv2.LUT(hsv[..., 1], table(values * rng.uniform(0.5, 1.5)))  # saturation
     if rng.random() < 0.5:
-        hsv[..., 0] = (hsv[..., 0] + rng.integers(-18, 19)) % 180  # hue, OpenCV range is 0-179
-    hsv = np.clip(hsv, 0, [179, 255, 255]).astype(np.uint8)
-    img = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR).astype(np.float32)
+        shift = int(rng.integers(-18, 19))  # hue; OpenCV hue runs 0-179
+        hsv[..., 0] = cv2.LUT(hsv[..., 0], ((np.arange(256) + shift) % 180).astype(np.uint8))
+    img = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
     if not contrast_first:
         img = contrast(img)
-    return np.clip(img, 0, 255).astype(np.uint8)
+    return img
 
 
 def hflip(image, boxes, landms, has_lm):

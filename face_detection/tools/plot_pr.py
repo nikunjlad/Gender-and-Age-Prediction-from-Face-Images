@@ -14,11 +14,13 @@ which grades every face that is not ignored. Each curve is marked with a circle 
 best-F1 threshold and a square at the operating confidence used by eval.py.
 
 The table lists AP50, AP75, mAP, P, R and F1, each with its difference from the first
-entry in percentage points (pp). Example: AP50 0.912 vs 0.888 is +2.4 pp.
+entry in percentage points (pp). Example: AP50 0.912 vs 0.888 is +2.4 pp. The same table
+is saved as one sheet of results/plots/comparisons.xlsx, named like the plot; re-running a
+comparison rebuilds its sheet and leaves the other sheets alone.
 
 Run from face_detection/:
     python tools/plot_pr.py --version baseline_v0 --dataset widerface
-    -> results/plots/baseline_v0_widerface.png
+    -> results/plots/baseline_v0_widerface.png, sheet baseline_v0_widerface
 """
 
 import argparse
@@ -30,9 +32,14 @@ import matplotlib
 
 matplotlib.use("Agg")  # draw to a file, no display window needed
 import matplotlib.pyplot as plt
+from openpyxl import Workbook, load_workbook
 
 RESULTS = Path("results")
-COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]  # categorical slots 1-4, fixed order
+COLORS = [  # categorical slots 1-10, fixed order so a version keeps its color across plots
+    "#2a78d6", "#eb6834", "#1baf7a", "#9467bd",  # blue, orange, green, purple
+    "#d62728", "#eda100", "#8c564b", "#e377c2",  # red, amber, brown, pink
+    "#7f7f7f", "#17becf",                        # gray, cyan
+]  # fmt: skip
 METRICS = ["ap50", "ap75", "map", "precision", "recall", "f1"]  # table columns
 
 
@@ -88,6 +95,47 @@ def print_table(entries, settings):
     print(f"\n(pp = percentage points vs {entries[0][0]}; P/R/F1 at the operating confidence, IoU 0.5)")
 
 
+def write_sheet(entries, settings, label: str, sheet: str, out: Path):
+    """Writes the comparison table to one sheet of an Excel workbook.
+
+    The sheet is rebuilt from scratch each time, so it always matches the metrics.json files
+    on disk; other sheets in the workbook are left as they are. Each row is one setting and
+    one compared entry; every score is followed by its difference from the setting's first
+    entry in pp (empty for the first entry itself).
+
+    Example: sheet "widerface_mobilenet025" gets rows like "hard, v2, 0.735, 0.5, ...".
+
+    Args:
+        entries: (label, metrics dict) pairs from find_results.
+        settings: Setting names to include, e.g. ["easy", "medium", "hard"].
+        label: Header of the compared column: "version", "dataset" or "model".
+        sheet: Sheet name, at most 31 characters (an Excel limit).
+        out: Workbook path; created if missing.
+
+    Raises:
+        SystemExit: If the sheet name is longer than 31 characters.
+    """
+    if len(sheet) > 31:
+        raise SystemExit(f"sheet name {sheet!r} is longer than Excel's 31-character limit")
+    wb = load_workbook(out) if out.exists() else Workbook()
+    if not out.exists():
+        wb.remove(wb.active)  # drop the empty default sheet
+    index = None
+    if sheet in wb.sheetnames:  # replace the old sheet in place, keeping the sheet order
+        index = wb.sheetnames.index(sheet)
+        wb.remove(wb[sheet])
+    ws = wb.create_sheet(sheet, index)
+    ws.append(["setting", label] + [c for m in METRICS for c in (m, f"{m}_pp")])
+    for s in settings:
+        ref = row(entries[0][1]["settings"][s])
+        for i, (lab, m) in enumerate(entries):
+            r = row(m["settings"][s])
+            cells = [(round(r[k], 3), None if i == 0 else round((r[k] - ref[k]) * 100, 1)) for k in METRICS]
+            ws.append([s, lab] + [c for pair in cells for c in pair])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out)
+
+
 def plot(entries, settings, title, out):
     """Draws one PR-curve panel per setting and saves the figure to out."""
     width = max(4.4 * len(settings), 8.5)  # a single panel still needs room for the title
@@ -133,7 +181,7 @@ def plot(entries, settings, title, out):
 
 
 def main():
-    """Parses arguments, finds the results, prints the table and saves the plot."""
+    """Parses arguments, finds the results, prints the table and saves the plot and sheet."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", help="e.g. baseline_v0 or v1")
     ap.add_argument("--dataset", help="e.g. widerface or mafa")
@@ -148,6 +196,10 @@ def main():
     out = RESULTS / "plots" / f"{'_'.join(fixed)}.png"
     plot(entries, settings, " / ".join(fixed), out)
     print(f"written: {out}")
+    label = ["version", "dataset", "model"][[args.version, args.dataset, args.model].index(None)]
+    book = RESULTS / "plots" / "comparisons.xlsx"
+    write_sheet(entries, settings, label, "_".join(fixed), book)
+    print(f"written: {book} (sheet {'_'.join(fixed)})")
 
 
 if __name__ == "__main__":
